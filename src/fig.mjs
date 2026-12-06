@@ -1,10 +1,9 @@
 
 
 
-import { createHash } from 'node:crypto';
 import * as zlib from 'node:zlib';
 import { decodeKiwiMessage, decodeKiwiSchema } from './kiwi.mjs';
-import { bindRawBytes, concatBytes, errorResult, getRawBytes, normalizeParseError, successResult } from './result.mjs';
+import { bytesToHex, ensureBytes, errorResult, normalizeParseError, sha256Bytes, successResult } from 'rewasm/result';
 
 export class FigParseError extends Error {
   constructor(code, message, offset = null, detail = null) {
@@ -24,39 +23,6 @@ const ZIP_EOCD_SIG = 0x06054b50;
 
 const KIWI_MAGICS = Object.freeze(['fig-kiwi', 'fig-jam.']);
 
-const CRC32_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let k = 0; k < 8; k++) {
-      c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-    }
-    table[i] = c >>> 0;
-  }
-  return table;
-})();
-
-function crc32(bytes) {
-  let crc = 0xffffffff;
-  for (let i = 0; i < bytes.length; i++) {
-    crc = CRC32_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-function ensureUint8Array(input, label = 'bytes') {
-  if (input instanceof Uint8Array) return input;
-  if (input instanceof ArrayBuffer) return new Uint8Array(input);
-  if (ArrayBuffer.isView(input)) {
-    return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
-  }
-  throw new FigParseError('INVALID_INPUT', `${label} must be a Uint8Array, Buffer, or ArrayBuffer`);
-}
-
-function sha256Hex(bytes) {
-  return createHash('sha256').update(bytes).digest('hex');
-}
-
 function readU16LE(bytes, offset) {
   return bytes[offset] | (bytes[offset + 1] << 8);
 }
@@ -68,14 +34,6 @@ function readU32LE(bytes, offset) {
     (bytes[offset + 2] << 16) |
     (bytes[offset + 3] << 24)
   ) >>> 0;
-}
-
-function bytesToHex(bytes, start = 0, end = bytes.length) {
-  let out = '';
-  for (let i = start; i < end; i++) {
-    out += bytes[i].toString(16).padStart(2, '0');
-  }
-  return out;
 }
 
 function detectKiwiMagic(bytes) {
@@ -99,7 +57,7 @@ function isZipSignature(bytes) {
 
 
 function parseFigKiwiCore(inputBytes, options = {}) {
-  const bytes = ensureUint8Array(inputBytes, 'bytes');
+  const bytes = ensureBytes(inputBytes, FigParseError, 'bytes');
   const includeChunkBytes = options.includeChunkBytes === true;
 
   if (bytes.length < 12) {
@@ -138,7 +96,7 @@ function parseFigKiwiCore(inputBytes, options = {}) {
     }
 
     const rawSlice = bytes.subarray(dataOffset, dataOffset + rawSize);
-    const rawSha256 = sha256Hex(rawSlice);
+    const rawSha256 = sha256Bytes(rawSlice);
     const chunkEntry = {
       index: chunks.length,
       offset: chunkOffset,
@@ -164,7 +122,7 @@ function parseFigKiwiCore(inputBytes, options = {}) {
     magic,
     version,
     byteLength: bytes.length,
-    sha256: sha256Hex(bytes),
+    sha256: sha256Bytes(bytes),
     chunkCount: chunks.length,
     chunks,
     consumedByteLength,
@@ -325,7 +283,7 @@ function inflateZipRecord(bytes, rec) {
     );
   }
 
-  const actualCrc = crc32(decompressed);
+  const actualCrc = zlib.crc32(decompressed) >>> 0;
   if (actualCrc !== rec.expectedCrc32) {
     throw new FigParseError(
       'CRC32_MISMATCH',
@@ -343,7 +301,7 @@ function inflateZipRecord(bytes, rec) {
 
 
 function parseFigZipCore(inputBytes, options = {}) {
-  const bytes = ensureUint8Array(inputBytes, 'bytes');
+  const bytes = ensureBytes(inputBytes, FigParseError, 'bytes');
   const includeEntryBytes = options.includeEntryBytes === true;
   const includeChunkBytes = options.includeChunkBytes === true;
 
@@ -355,36 +313,13 @@ function parseFigZipCore(inputBytes, options = {}) {
     );
   }
 
-  let records;
-  try {
-    records = parseZipDirectory(bytes);
-  } catch (err) {
-    if (err instanceof FigParseError && err.code === 'UNSUPPORTED_ZIP64') {
-      return {
-        container: 'zip',
-        byteLength: bytes.length,
-        sha256: sha256Hex(bytes),
-        entryCount: null,
-        entries: [],
-        kiwi: null,
-        zip64: {
-          status: 'raw-carried',
-          offset: err.offset,
-        },
-        containerEncoding: {
-          status: 'raw-carried',
-          span: { offset: 0, byteLength: bytes.length },
-        },
-      };
-    }
-    throw err;
-  }
+  const records = parseZipDirectory(bytes);
   const entries = [];
-  let kiwi = null;
+  const kiwis = [];
 
   for (const rec of records) {
     const compressedSlice = bytes.subarray(rec.dataOffset, rec.dataOffset + rec.compressedSize);
-    const compressedSha256 = sha256Hex(compressedSlice);
+    const compressedSha256 = sha256Bytes(compressedSlice);
     let compressionName = null;
     let decompressed = null;
     let decompression;
@@ -411,7 +346,7 @@ function parseFigZipCore(inputBytes, options = {}) {
       dataOffset: rec.dataOffset,
       endOffset: rec.dataOffset + rec.compressedSize,
       compressedSha256,
-      sha256: decompressed ? sha256Hex(decompressed) : null,
+      sha256: decompressed ? sha256Bytes(decompressed) : null,
       decompression,
     };
     if (includeEntryBytes && decompressed) {
@@ -419,21 +354,22 @@ function parseFigZipCore(inputBytes, options = {}) {
     }
     entries.push(entry);
 
-    if (decompressed && kiwi === null && detectKiwiMagic(decompressed) !== null) {
-      kiwi = {
+    if (decompressed && detectKiwiMagic(decompressed) !== null) {
+      kiwis.push({
         entryPath: rec.path,
         ...parseFigKiwiCore(decompressed, { includeChunkBytes }),
-      };
+      });
     }
   }
 
   return {
     container: 'zip',
     byteLength: bytes.length,
-    sha256: sha256Hex(bytes),
+    sha256: sha256Bytes(bytes),
     entryCount: entries.length,
     entries,
-    kiwi,
+    kiwi: kiwis[0] ?? null,
+    kiwis,
     containerEncoding: {
       status: 'raw-carried',
       span: { offset: 0, byteLength: bytes.length },
@@ -446,7 +382,7 @@ function parseFigZipCore(inputBytes, options = {}) {
 
 
 export function extractFigZipEntry(inputBytes, entryPath) {
-  const bytes = ensureUint8Array(inputBytes, 'bytes');
+  const bytes = ensureBytes(inputBytes, FigParseError, 'bytes');
   if (typeof entryPath !== 'string' || entryPath.length === 0) {
     throw new FigParseError('INVALID_PATH', 'entryPath must be a non-empty string');
   }
@@ -463,7 +399,7 @@ export function extractFigZipEntry(inputBytes, entryPath) {
 
 
 function parseFigCore(inputBytes, options = {}) {
-  const bytes = ensureUint8Array(inputBytes, 'bytes');
+  const bytes = ensureBytes(inputBytes, FigParseError, 'bytes');
   if (bytes.length < 4) {
     throw new FigParseError('TRUNCATED_HEADER', `Input too short to detect .fig container (${bytes.length} bytes)`, 0);
   }
@@ -487,7 +423,7 @@ function parseFigCore(inputBytes, options = {}) {
 
 
 function decodeFigKiwiCore(inputBytes, options = {}) {
-  const bytes = ensureUint8Array(inputBytes, 'bytes');
+  const bytes = ensureBytes(inputBytes, FigParseError, 'bytes');
   const rootType = options.rootType === undefined ? null : options.rootType;
   const includeData = options.includeData !== false;
   const chunkEncoding = typeof options.chunkEncoding === 'string' ? options.chunkEncoding : 'deflate-raw';
@@ -575,13 +511,12 @@ function inflateFigChunk(rawBytes, encoding, label) {
 function parseInputOrError(inputBytes, parser, kind) {
   let bytes;
   try {
-    bytes = ensureUint8Array(inputBytes, 'bytes');
+    bytes = ensureBytes(inputBytes, FigParseError, 'bytes');
   } catch {
     return errorResult('INVALID_INPUT', 'bytes must be a Uint8Array, Buffer, or ArrayBuffer', null, { argument: 'bytes' }, null, true);
   }
   try {
     const value = parser(bytes);
-    bindRawBytes(value, bytes, kind);
     const consumed = Number.isInteger(value.consumedByteLength) ? value.consumedByteLength : bytes.length;
     return successResult(value, bytes.length, { offset: consumed, length: bytes.length - consumed });
   } catch (err) {
@@ -604,54 +539,14 @@ export function parseFig(inputBytes, options = {}) {
 export function decodeFigKiwi(inputBytes, options = {}) {
   let bytes;
   try {
-    bytes = ensureUint8Array(inputBytes, 'bytes');
+    bytes = ensureBytes(inputBytes, FigParseError, 'bytes');
   } catch {
     return errorResult('INVALID_INPUT', 'bytes must be a Uint8Array, Buffer, or ArrayBuffer', null, { argument: 'bytes' }, null, true);
   }
   try {
     const value = decodeFigKiwiCore(bytes, options);
-    bindRawBytes(value, bytes, 'fig-kiwi-decoded');
     return successResult(value, bytes.length);
   } catch (err) {
     return normalizeParseError(err, 'FIG_KIWI_DECODE_FAILED', bytes.length);
   }
-}
-
-function rawForDecoded(decoded, label) {
-  const facts = decoded && typeof decoded === 'object' && decoded.ok === true && decoded.value ? decoded.value : decoded;
-  const raw = getRawBytes(facts) ?? getRawBytes(decoded);
-  if (!raw) throw new FigParseError('MISSING_RAW_SPAN', `${label} does not carry its raw source bytes`);
-  return { facts, raw };
-}
-
-export function encodeFigKiwi(decoded) {
-  const { facts, raw } = rawForDecoded(decoded, 'decoded fig-kiwi stream');
-  if (!facts || !Array.isArray(facts.chunks)) {
-    throw new FigParseError('INVALID_INPUT', 'encodeFigKiwi requires a decoded fig-kiwi stream');
-  }
-  const parts = [raw.slice(0, 12)];
-  let pos = 12;
-  for (const chunk of facts.chunks) {
-    if (!Number.isInteger(chunk.offset) || !Number.isInteger(chunk.endOffset) || chunk.offset !== pos || chunk.endOffset < chunk.offset || chunk.endOffset > raw.length) {
-      throw new FigParseError('NONCONTIGUOUS_CHUNKS', `raw chunk span for index ${chunk.index} is not contiguous`, pos);
-    }
-    parts.push(raw.slice(chunk.offset, chunk.endOffset));
-    pos = chunk.endOffset;
-  }
-  if (Number.isInteger(facts.consumedByteLength) && facts.consumedByteLength !== pos) {
-    throw new FigParseError('INVALID_RAW_SPAN', 'decoded fig-kiwi chunk spans do not match consumedByteLength', pos);
-  }
-  if (pos < raw.length) parts.push(raw.slice(pos));
-  return concatBytes(parts);
-}
-
-export function encodeFigZip(decoded) {
-  const { raw } = rawForDecoded(decoded, 'decoded ZIP container');
-  return raw.slice();
-}
-
-export function encodeFig(decoded) {
-  const { facts } = rawForDecoded(decoded, 'decoded fig container');
-  if (facts.container === 'zip') return encodeFigZip(decoded);
-  return encodeFigKiwi(decoded);
 }

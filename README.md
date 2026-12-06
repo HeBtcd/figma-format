@@ -18,9 +18,9 @@ npm test
 ## Exports
 
 - `.` (`./src/index.mjs`): re-exports all format modules.
-- `./asar` (`./src/asar.mjs`): `AsarParseError`, `parseAsarHeader`, `listAsarEntries`, `readEntry`, `hashTree`, `diffAsar`, `encodeAsar`.
-- `./bundle` (`./src/bundle.mjs`): `BundleParseError`, `sha256Hex`, `buildContentManifest`, `carveWasmStreams`, `encodeCarvedBundle`.
-- `./fig` (`./src/fig.mjs`): `FigParseError`, `parseFig`, `parseFigKiwi`, `parseFigZip`, `decodeFigKiwi`, `extractFigZipEntry`, `encodeFig`, `encodeFigKiwi`, `encodeFigZip`.
-- `./jschunk` (`./src/jschunk.mjs`): `JsChunkParseError`, `tokenizeJs`, `parseChunkPushes`, `encodeJsChunkSource`, `extractModuleSlice`, `extractModuleById`, `findCallSites`.
+- `./asar` (`./src/asar.mjs`): `AsarParseError`, `parseAsarHeader`, `listAsarEntries`, `readEntry`, `hashTree`, `diffAsar`.
+- `./bundle` (`./src/bundle.mjs`): `BundleParseError`, `sha256Hex`, `buildContentManifest`, `carveWasmStreams`.
+- `./fig` (`./src/fig.mjs`): `FigParseError`, `parseFig`, `parseFigKiwi`, `parseFigZip`, `decodeFigKiwi`, `extractFigZipEntry`.
+- `./jschunk` (`./src/jschunk.mjs`): `JsChunkParseError`, `tokenizeJs`, `parseChunkPushes`, `extractModuleSlice`, `extractModuleById`, `findCallSites`.
 - `./kiwi` (`./src/kiwi.mjs`): `KiwiParseError`, `KIWI_PRIMITIVE_TYPES`, `decodeKiwiSchema`, `decodeKiwiMessage`, `encodeKiwiSchema`, `encodeKiwiMessage`.
 - `./wasm` (`./src/wasm.mjs`): re-exports `rewasm/wasm`.

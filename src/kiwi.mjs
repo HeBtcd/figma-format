@@ -1,7 +1,7 @@
 
 
 
-import { bindRawBytes, errorResult, getRawBytes, normalizeParseError, rawKind, successResult } from './result.mjs';
+import { ensureBytes, errorResult, normalizeParseError, successResult, unwrapResult } from 'rewasm/result';
 
 export class KiwiParseError extends Error {
   constructor(code, message, offset = null, detail = null) {
@@ -52,15 +52,6 @@ const UTF8_ENCODER = new TextEncoder();
 
 const FLOAT_SCRATCH_BUF = new ArrayBuffer(4);
 const FLOAT_SCRATCH_VIEW = new DataView(FLOAT_SCRATCH_BUF);
-
-function ensureUint8Array(input, label = 'bytes') {
-  if (input instanceof Uint8Array) return input;
-  if (input instanceof ArrayBuffer) return new Uint8Array(input);
-  if (ArrayBuffer.isView(input)) {
-    return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
-  }
-  throw new KiwiParseError('INVALID_INPUT', `${label} must be a Uint8Array, Buffer, or ArrayBuffer`);
-}
 
 class KiwiReader {
   constructor(bytes) {
@@ -199,16 +190,6 @@ class KiwiReader {
     this.pos += len;
     return slice;
   }
-
-  assertConsumed(context) {
-    if (this.pos !== this.end) {
-      throw new KiwiParseError(
-        'TRAILING_BYTES',
-        `Unexpected ${this.end - this.pos} trailing bytes after ${context}`,
-        this.pos,
-      );
-    }
-  }
 }
 
 class KiwiWriter {
@@ -346,7 +327,7 @@ class KiwiWriter {
 
 
 function decodeKiwiSchemaCore(inputBytes) {
-  const bytes = ensureUint8Array(inputBytes, 'bytes');
+  const bytes = ensureBytes(inputBytes, KiwiParseError, 'bytes');
   const reader = new KiwiReader(bytes);
   const definitionCount = reader.readVarUint('definitionCount');
   const definitions = [];
@@ -423,9 +404,8 @@ function decodeKiwiSchemaCore(inputBytes) {
 
 
 
-export function encodeKiwiSchema(schema) {
-  const encodedRaw = encodedRawIfPresent(schema, 'kiwi-schema');
-  if (encodedRaw) return encodedRaw;
+export function encodeKiwiSchema(schemaInput) {
+  const schema = unwrapResult(schemaInput);
   if (!schema || typeof schema !== 'object' || !Array.isArray(schema.definitions)) {
     throw new KiwiParseError('INVALID_SCHEMA', 'schema must be an object with a definitions array');
   }
@@ -555,7 +535,7 @@ function buildSchemaIndex(schema) {
 
 function decodeKiwiMessageCore(schemaOrBytes, messageBytes, options = {}) {
   const schema = normalizeSchemaObject(schemaOrBytes);
-  const bytes = ensureUint8Array(messageBytes, 'bytes');
+  const bytes = ensureBytes(messageBytes, KiwiParseError, 'bytes');
   const rootType = options.rootType === undefined ? null : options.rootType;
   const rootDef = resolveRootDefinition(schema, rootType);
   const indexed = buildSchemaIndex(schema);
@@ -648,11 +628,16 @@ function decodeKiwiMessageCore(schemaOrBytes, messageBytes, options = {}) {
 
 
 
-export function encodeKiwiMessage(schemaOrBytes, value, options = {}) {
-  const encodedRaw = encodedRawIfPresent(value, 'kiwi-message');
-  if (encodedRaw) return encodedRaw;
+export function encodeKiwiMessage(schemaOrBytes, valueInput, options = {}) {
+  const unwrappedValue = unwrapResult(valueInput);
+  const hasEnvelope =
+    unwrappedValue &&
+    typeof unwrappedValue === 'object' &&
+    typeof unwrappedValue.rootType === 'string' &&
+    Object.prototype.hasOwnProperty.call(unwrappedValue, 'data');
+  const value = hasEnvelope ? unwrappedValue.data : unwrappedValue;
   const schema = normalizeSchemaObject(schemaOrBytes);
-  const rootType = options.rootType === undefined ? null : options.rootType;
+  const rootType = options.rootType === undefined ? (hasEnvelope ? unwrappedValue.rootType : null) : options.rootType;
   const rootDef = resolveRootDefinition(schema, rootType);
   const indexed = buildSchemaIndex(schema);
   const writer = new KiwiWriter();
@@ -760,13 +745,12 @@ export function encodeKiwiMessage(schemaOrBytes, value, options = {}) {
 export function decodeKiwiSchema(inputBytes) {
   let bytes;
   try {
-    bytes = ensureUint8Array(inputBytes, 'bytes');
+    bytes = ensureBytes(inputBytes, KiwiParseError, 'bytes');
   } catch {
     return errorResult('INVALID_INPUT', 'bytes must be a Uint8Array, Buffer, or ArrayBuffer', null, { argument: 'bytes' }, null, true);
   }
   try {
     const value = decodeKiwiSchemaCore(bytes);
-    bindRawBytes(value, bytes, 'kiwi-schema');
     const offset = value.consumedByteLength;
     return successResult(value, bytes.length, { offset, length: bytes.length - offset });
   } catch (err) {
@@ -777,22 +761,15 @@ export function decodeKiwiSchema(inputBytes) {
 export function decodeKiwiMessage(schemaOrBytes, messageBytes, options = {}) {
   let bytes;
   try {
-    bytes = ensureUint8Array(messageBytes, 'bytes');
+    bytes = ensureBytes(messageBytes, KiwiParseError, 'bytes');
   } catch {
     return errorResult('INVALID_INPUT', 'bytes must be a Uint8Array, Buffer, or ArrayBuffer', null, { argument: 'messageBytes' }, null, true);
   }
   try {
     const value = decodeKiwiMessageCore(schemaOrBytes, bytes, options);
-    bindRawBytes(value, bytes, 'kiwi-message');
     const offset = value.consumedByteLength;
     return successResult(value, bytes.length, { offset, length: bytes.length - offset });
   } catch (err) {
     return normalizeParseError(err, 'KIWI_MESSAGE_PARSE_FAILED', bytes.length);
   }
-}
-
-function encodedRawIfPresent(value, kind) {
-  if (rawKind(value) === kind) return getRawBytes(value);
-  if (value && typeof value === 'object' && value.value && rawKind(value.value) === kind) return getRawBytes(value.value);
-  return null;
 }

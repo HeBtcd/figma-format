@@ -1,8 +1,7 @@
 
 
 
-import { createHash } from 'node:crypto';
-import { bindRawBytes, concatBytes, errorResult, getRawBytes, normalizeParseError, successResult } from './result.mjs';
+import { ensureBytes, errorResult, normalizeParseError, sha256Bytes, successResult } from 'rewasm/result';
 
 export class AsarParseError extends Error {
   constructor(code, message, offset = null, detail = null) {
@@ -16,19 +15,6 @@ export class AsarParseError extends Error {
 
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 
-function ensureUint8Array(input, label = 'bytes') {
-  if (input instanceof Uint8Array) {
-    return input;
-  }
-  if (input instanceof ArrayBuffer) {
-    return new Uint8Array(input);
-  }
-  if (ArrayBuffer.isView(input)) {
-    return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
-  }
-  throw new AsarParseError('INVALID_INPUT', `${label} must be a Uint8Array, Buffer, or ArrayBuffer`);
-}
-
 function readU32LE(bytes, offset) {
   return (
     bytes[offset] |
@@ -36,10 +22,6 @@ function readU32LE(bytes, offset) {
     (bytes[offset + 2] << 16) |
     (bytes[offset + 3] << 24)
   ) >>> 0;
-}
-
-function sha256Hex(bytes) {
-  return createHash('sha256').update(bytes).digest('hex');
 }
 
 function compareStrings(a, b) {
@@ -180,7 +162,7 @@ function walkHeaderTree(node, prefix, dataOffset, totalByteLength, outEntries, c
 
 
 function parseAsarHeaderCore(inputBytes) {
-  const bytes = ensureUint8Array(inputBytes, 'bytes');
+  const bytes = ensureBytes(inputBytes, AsarParseError, 'bytes');
   if (bytes.length < 16) {
     throw new AsarParseError(
       'TRUNCATED_HEADER',
@@ -311,7 +293,7 @@ function lookupRawHeaderNode(rootHeader, normalizedPath) {
 
 
 export function readEntry(inputBytes, headerOrParsed, entryPath) {
-  const bytes = ensureUint8Array(inputBytes, 'bytes');
+  const bytes = ensureBytes(inputBytes, AsarParseError, 'bytes');
   const normalizedPath = normalizeEntryPath(entryPath);
 
   let dataOffset;
@@ -380,29 +362,28 @@ export function readEntry(inputBytes, headerOrParsed, entryPath) {
 
 
 export function hashTree(inputBytes) {
-  const bytes = ensureUint8Array(inputBytes, 'bytes');
+  const bytes = ensureBytes(inputBytes, AsarParseError, 'bytes');
   const parsed = parseAsarHeaderCore(bytes);
-  const asarSha256 = sha256Hex(bytes);
-  const headerSha256 = sha256Hex(bytes.subarray(16, 16 + parsed.jsonByteLength));
+  const asarSha256 = sha256Bytes(bytes);
+  const headerSha256 = sha256Bytes(bytes.subarray(16, 16 + parsed.jsonByteLength));
 
   const files = [];
   for (const entry of parsed.entries) {
-    if (entry.kind === 'directory') continue;
     let sha256 = null;
     if (entry.kind === 'file' && !entry.unpacked && entry.size >= 0) {
       const slice = bytes.subarray(entry.absoluteOffset, entry.absoluteOffset + entry.size);
-      sha256 = sha256Hex(slice);
+      sha256 = sha256Bytes(slice);
     }
     files.push({
       path: entry.path,
       kind: entry.kind,
-      size: entry.size,
-      offset: entry.offset,
-      unpacked: entry.unpacked,
-      executable: entry.executable,
-      link: entry.link,
+      size: entry.size ?? null,
+      offset: entry.offset ?? null,
+      unpacked: Boolean(entry.unpacked),
+      executable: Boolean(entry.executable),
+      link: entry.link ?? null,
       sha256,
-      integrity: entry.integrity,
+      integrity: entry.integrity ?? null,
     });
   }
 
@@ -541,30 +522,14 @@ export function diffAsar(bufA, bufB) {
 export function parseAsarHeader(inputBytes) {
   let bytes;
   try {
-    bytes = ensureUint8Array(inputBytes, 'bytes');
+    bytes = ensureBytes(inputBytes, AsarParseError, 'bytes');
   } catch {
     return errorResult('INVALID_INPUT', 'bytes must be a Uint8Array, Buffer, or ArrayBuffer', null, { argument: 'bytes' }, null, true);
   }
   try {
     const value = parseAsarHeaderCore(bytes);
-    bindRawBytes(value, bytes, 'asar-archive');
     return successResult(value, bytes.length);
   } catch (err) {
     return normalizeParseError(err, 'ASAR_PARSE_FAILED', bytes.length);
   }
-}
-
-export function encodeAsar(decoded) {
-  const facts = decoded && typeof decoded === 'object' && decoded.ok === true && decoded.value ? decoded.value : decoded;
-  if (!facts || typeof facts !== 'object' || !Number.isInteger(facts.dataOffset)) {
-    throw new AsarParseError('INVALID_INPUT', 'encodeAsar requires a decoded ASAR result');
-  }
-  const raw = getRawBytes(facts) ?? getRawBytes(decoded);
-  if (!raw) {
-    throw new AsarParseError('MISSING_RAW_SPAN', 'decoded ASAR value does not carry its raw source bytes');
-  }
-  if (facts.dataOffset < 0 || facts.dataOffset > raw.length || facts.byteLength !== raw.length) {
-    throw new AsarParseError('INVALID_RAW_SPAN', 'decoded ASAR spans do not describe its raw source bytes');
-  }
-  return concatBytes([raw.slice(0, facts.dataOffset), raw.slice(facts.dataOffset)]);
 }

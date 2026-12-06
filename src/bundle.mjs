@@ -3,7 +3,7 @@
 
 import { createHash } from 'node:crypto';
 import { CANONICAL_SECTION_ORDER, parseWasm, SECTION_NAMES, WASM_MAGIC } from './wasm.mjs';
-import { bindRawBytes, errorResult, getRawBytes, normalizeParseError, successResult } from './result.mjs';
+import { ensureBytes, errorResult, normalizeParseError, sha256Bytes, successResult } from 'rewasm/result';
 
 export class BundleParseError extends Error {
   constructor(code, message, detail = null) {
@@ -14,32 +14,12 @@ export class BundleParseError extends Error {
   }
 }
 
-function ensureUint8Array(input, label = 'bytes') {
-  if (input instanceof Uint8Array) {
-    return input;
-  }
-  if (input instanceof ArrayBuffer) {
-    return new Uint8Array(input);
-  }
-  if (ArrayBuffer.isView(input)) {
-    return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
-  }
-  throw new BundleParseError('INVALID_INPUT', `${label} must be a Uint8Array, Buffer, or ArrayBuffer`);
-}
-
-function compareStrings(a, b) {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
-
-
-
 export function sha256Hex(input) {
   if (typeof input === 'string') {
     return createHash('sha256').update(input, 'utf8').digest('hex');
   }
-  const bytes = ensureUint8Array(input, 'input');
-  return createHash('sha256').update(bytes).digest('hex');
+  const bytes = ensureBytes(input, BundleParseError, 'input');
+  return sha256Bytes(bytes);
 }
 
 function tryReadVarUint32(bytes, offset, end) {
@@ -117,8 +97,12 @@ function measureWasmCandidate(bytes, startOffset) {
 
 
 
+function compareStrings(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 function carveWasmStreamsCore(inputBytes, options = {}) {
-  const bytes = ensureUint8Array(inputBytes, 'bytes');
+  const bytes = ensureBytes(inputBytes, BundleParseError, 'bytes');
   const minSections = Number.isInteger(options.minSections) && options.minSections >= 0 ? options.minSections : 1;
   const validateFull = options.validateFull !== false;
   const includeBytes = options.includeBytes === true;
@@ -229,7 +213,7 @@ export function buildContentManifest(entries) {
       throw new BundleParseError('DUPLICATE_PATH', `Duplicate manifest path: "${normPath}"`);
     }
     seen.add(normPath);
-    const bytes = ensureUint8Array(item.bytes, `entries[${i}].bytes`);
+    const bytes = ensureBytes(item.bytes, BundleParseError, `entries[${i}].bytes`);
     normalized.push({
       path: normPath,
       byteLength: bytes.length,
@@ -258,24 +242,14 @@ export function buildContentManifest(entries) {
 export function carveWasmStreams(inputBytes, options = {}) {
   let bytes;
   try {
-    bytes = ensureUint8Array(inputBytes, 'bytes');
+    bytes = ensureBytes(inputBytes, BundleParseError, 'bytes');
   } catch {
     return errorResult('INVALID_INPUT', 'bytes must be a Uint8Array, Buffer, or ArrayBuffer', null, { argument: 'bytes' }, null, true);
   }
   try {
     const value = carveWasmStreamsCore(bytes, options);
-    bindRawBytes(value, bytes, 'bundle-scan');
     return successResult(value, bytes.length);
   } catch (err) {
     return normalizeParseError(err, 'BUNDLE_SCAN_FAILED', bytes.length);
   }
-}
-
-export function encodeCarvedBundle(carved) {
-  const facts = carved && typeof carved === 'object' && carved.ok === true && carved.value ? carved.value : carved;
-  const raw = getRawBytes(facts) ?? getRawBytes(carved);
-  if (!raw) {
-    throw new BundleParseError('MISSING_RAW_SPAN', 'carved bundle result does not carry its raw input bytes');
-  }
-  return raw.slice();
 }

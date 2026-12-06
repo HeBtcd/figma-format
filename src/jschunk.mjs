@@ -2,7 +2,7 @@
 
 
 
-import { bindRawBytes, errorResult, getRawBytes, normalizeParseError, successResult, toBytes } from './result.mjs';
+import { errorResult, normalizeParseError, successResult, toBytes } from 'rewasm/result';
 
 export class JsChunkParseError extends Error {
   constructor(code, message, offset = null, detail = null) {
@@ -841,19 +841,22 @@ function parseModuleObjectMap(src, tokens, openBraceIdx, closeBraceIdx, byteMapp
 
 
 export function tokenizeJs(input) {
-  let bytes;
   if (typeof input === 'string') {
-    bytes = new TextEncoder().encode(input);
-  } else {
-    const converted = toBytes(input);
-    if (!converted.ok) {
-      return errorResult('INVALID_INPUT', 'text must be a string, Uint8Array, Buffer, or ArrayBuffer', null, { argument: 'text' }, null, true);
+    const byteLength = Buffer.byteLength(input, 'utf8');
+    try {
+      const value = tokenizeJsCore(input);
+      return successResult(value, byteLength);
+    } catch (err) {
+      return normalizeParseError(err, 'JS_TOKENIZE_FAILED', byteLength);
     }
-    bytes = converted.bytes;
   }
+  const converted = toBytes(input);
+  if (!converted.ok) {
+    return errorResult('INVALID_INPUT', 'text must be a string, Uint8Array, Buffer, or ArrayBuffer', null, { argument: 'text' }, null, true);
+  }
+  const bytes = converted.bytes;
   try {
     const value = tokenizeJsCore(bytes);
-    bindRawBytes(value, bytes, 'js-token-stream');
     return successResult(value, bytes.length);
   } catch (err) {
     return normalizeParseError(err, 'JS_TOKENIZE_FAILED', bytes.length);
@@ -964,32 +967,26 @@ function parseChunkPushesCore(input) {
 
 
 export function parseChunkPushes(input) {
-  let bytes;
   if (typeof input === 'string') {
-    bytes = new TextEncoder().encode(input);
-  } else {
-    const converted = toBytes(input);
-    if (!converted.ok) {
-      return errorResult('INVALID_INPUT', 'text must be a string, Uint8Array, Buffer, or ArrayBuffer', null, { argument: 'text' }, null, true);
+    const byteLength = Buffer.byteLength(input, 'utf8');
+    try {
+      const value = parseChunkPushesCore(input);
+      return successResult(value, byteLength);
+    } catch (err) {
+      return normalizeParseError(err, 'JS_CHUNK_PARSE_FAILED', byteLength);
     }
-    bytes = converted.bytes;
   }
+  const converted = toBytes(input);
+  if (!converted.ok) {
+    return errorResult('INVALID_INPUT', 'text must be a string, Uint8Array, Buffer, or ArrayBuffer', null, { argument: 'text' }, null, true);
+  }
+  const bytes = converted.bytes;
   try {
     const value = parseChunkPushesCore(bytes);
-    bindRawBytes(value, bytes, 'js-chunk-source');
     return successResult(value, bytes.length);
   } catch (err) {
     return normalizeParseError(err, 'JS_CHUNK_PARSE_FAILED', bytes.length);
   }
-}
-
-export function encodeJsChunkSource(parsed) {
-  const facts = parsed && typeof parsed === 'object' && parsed.ok === true && parsed.value ? parsed.value : parsed;
-  const raw = getRawBytes(facts) ?? getRawBytes(parsed);
-  if (!raw) {
-    throw new JsChunkParseError('MISSING_RAW_SPAN', 'parsed JavaScript chunk source does not carry its raw bytes');
-  }
-  return raw.slice();
 }
 
 
