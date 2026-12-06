@@ -1,0 +1,25 @@
+{
+  "name": "figma-format",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Offline binary codecs for Figma and Electron formats (.fig, Kiwi, ASAR, WASM carving, JS chunks).",
+  "engines": {
+    "node": ">=22.11.0"
+  },
+  "exports": {
+    ".": "./src/index.mjs",
+    "./asar": "./src/asar.mjs",
+    "./bundle": "./src/bundle.mjs",
+    "./fig": "./src/fig.mjs",
+    "./jschunk": "./src/jschunk.mjs",
+    "./kiwi": "./src/kiwi.mjs",
+    "./wasm": "./src/wasm.mjs"
+  },
+  "dependencies": {
+    "rewasm": "git+https://github.com/HeBtcd/rewasm.git#v0.1.0"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}
