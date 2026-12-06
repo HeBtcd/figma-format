@@ -140,15 +140,11 @@ function carveWasmStreamsCore(inputBytes, options = {}) {
         : measured.sectionEndOffsets;
       for (let k = candidateEnds.length - 1; k >= Math.max(0, minSections - 1); k--) {
         const tryEnd = candidateEnds[k];
-        try {
-          const candidate = parseWasm(bytes.subarray(i, tryEnd), { includeDetails: false });
-          if (candidate.ok) {
-            parsed = candidate.value;
-            endOffset = tryEnd;
-            break;
-          }
-        } catch {
-
+        const candidate = parseWasm(bytes.subarray(i, tryEnd), { includeDetails: false });
+        if (candidate.ok) {
+          parsed = candidate.value;
+          endOffset = tryEnd;
+          break;
         }
       }
       if (!parsed) {

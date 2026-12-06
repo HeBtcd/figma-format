@@ -1,10 +1,10 @@
 # figma-format
 
-Stateless Node.js ESM decoders and encoders for Figma binary and bundle artifacts (`.fig`, `.kiwi`, `.asar`, `.wasm`, and JS chunks).
+Stateless Node.js ESM binary codecs for Figma and Electron artifacts (`.fig`, `.kiwi`, `.asar`, `.wasm`, and JS chunks), including Kiwi schema and message encoders.
 
 ## Requirements
 
-- Node.js `>=22.11.0`
+- Node.js `>=22.15.0`
 
 ## Install & Test
 

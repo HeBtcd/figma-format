@@ -441,9 +441,7 @@ export function encodeKiwiSchema(schemaInput) {
       let typeId;
       if (def.kind === 'ENUM') {
         typeId = Number.isInteger(f.typeId) ? f.typeId : 0;
-      } else if (Number.isInteger(f.typeId)) {
-        typeId = f.typeId;
-      } else if (typeof f.typeName === 'string') {
+      } else if (typeof f.typeName === 'string' && f.typeName.length > 0) {
         if (PRIMITIVE_NAME_TO_ID[f.typeName] !== undefined) {
           typeId = PRIMITIVE_NAME_TO_ID[f.typeName];
         } else if (nameToIndex.has(f.typeName)) {
@@ -451,6 +449,8 @@ export function encodeKiwiSchema(schemaInput) {
         } else {
           throw new KiwiParseError('INVALID_SCHEMA', `Unknown typeName "${f.typeName}" on ${def.name}.${f.name}`);
         }
+      } else if (Number.isInteger(f.typeId)) {
+        typeId = f.typeId;
       } else {
         throw new KiwiParseError('INVALID_SCHEMA', `Field ${def.name}.${f.name} must specify typeId or typeName`);
       }
@@ -629,15 +629,25 @@ function decodeKiwiMessageCore(schemaOrBytes, messageBytes, options = {}) {
 
 
 export function encodeKiwiMessage(schemaOrBytes, valueInput, options = {}) {
+  const isWrappedResult =
+    valueInput &&
+    typeof valueInput === 'object' &&
+    valueInput.ok === true &&
+    valueInput.value &&
+    typeof valueInput.value === 'object';
   const unwrappedValue = unwrapResult(valueInput);
-  const hasEnvelope =
+  const isDecodedEnvelope =
     unwrappedValue &&
     typeof unwrappedValue === 'object' &&
     typeof unwrappedValue.rootType === 'string' &&
-    Object.prototype.hasOwnProperty.call(unwrappedValue, 'data');
-  const value = hasEnvelope ? unwrappedValue.data : unwrappedValue;
+    Object.prototype.hasOwnProperty.call(unwrappedValue, 'data') &&
+    (isWrappedResult ||
+      (Number.isInteger(unwrappedValue.byteLength) &&
+        Number.isInteger(unwrappedValue.consumedByteLength) &&
+        Number.isInteger(unwrappedValue.unconsumedByteLength)));
+  const value = isDecodedEnvelope ? unwrappedValue.data : unwrappedValue;
   const schema = normalizeSchemaObject(schemaOrBytes);
-  const rootType = options.rootType === undefined ? (hasEnvelope ? unwrappedValue.rootType : null) : options.rootType;
+  const rootType = options.rootType === undefined ? (isDecodedEnvelope ? unwrappedValue.rootType : null) : options.rootType;
   const rootDef = resolveRootDefinition(schema, rootType);
   const indexed = buildSchemaIndex(schema);
   const writer = new KiwiWriter();
@@ -645,7 +655,12 @@ export function encodeKiwiMessage(schemaOrBytes, valueInput, options = {}) {
   function encodeScalar(typeId, val, context) {
     if (typeId < 0) {
       switch (typeId) {
-        case -1: writer.writeBool(Boolean(val)); return;
+        case -1:
+          if (typeof val !== 'boolean') {
+            throw new KiwiParseError('INVALID_VALUE', `Expected boolean at ${context}, got ${JSON.stringify(val)}`);
+          }
+          writer.writeBool(val);
+          return;
         case -2:
           if (!Number.isInteger(val) || val < 0 || val > 255) {
             throw new KiwiParseError('INVALID_VALUE', `Expected byte (0..255) at ${context}`);
@@ -726,6 +741,17 @@ export function encodeKiwiMessage(schemaOrBytes, valueInput, options = {}) {
         encodeFieldValue(field, val[field.name], `${def.name}.${field.name}`);
       }
       return;
+    }
+
+    const knownNames = new Set(def.fields.map((f) => f.name));
+    const unknownFields = Object.keys(val).filter((k) => val[k] !== undefined && !knownNames.has(k));
+    if (unknownFields.length > 0) {
+      throw new KiwiParseError(
+        'UNKNOWN_FIELD',
+        `Unknown field(s) ${unknownFields.map((k) => JSON.stringify(k)).join(', ')} on MESSAGE "${def.name}"`,
+        null,
+        { definition: def.name, unknownFields, unknownFieldCount: unknownFields.length },
+      );
     }
 
     for (const field of def.fields) {

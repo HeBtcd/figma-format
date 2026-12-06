@@ -20,6 +20,9 @@ const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 const ZIP_LOCAL_SIG = 0x04034b50;
 const ZIP_CD_SIG = 0x02014b50;
 const ZIP_EOCD_SIG = 0x06054b50;
+const ZIP64_EOCD_SIG = 0x06064b50;
+const ZIP64_LOCATOR_SIG = 0x07064b50;
+const ZIP64_EXTRA_ID = 0x0001;
 
 const KIWI_MAGICS = Object.freeze(['fig-kiwi', 'fig-jam.']);
 
@@ -34,6 +37,16 @@ function readU32LE(bytes, offset) {
     (bytes[offset + 2] << 16) |
     (bytes[offset + 3] << 24)
   ) >>> 0;
+}
+
+function readU64LE(bytes, offset) {
+  const lo = BigInt(readU32LE(bytes, offset));
+  const hi = BigInt(readU32LE(bytes, offset + 4));
+  const val = lo | (hi << 32n);
+  if (val > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new FigParseError('UNSUPPORTED_ZIP64', `ZIP64 integer exceeds safe range at offset ${offset}`, offset);
+  }
+  return Number(val);
 }
 
 function detectKiwiMagic(bytes) {
@@ -84,15 +97,21 @@ function parseFigKiwiCore(inputBytes, options = {}) {
 
   while (pos < bytes.length) {
     if (pos + 4 > bytes.length) {
-      consumedByteLength = pos;
-      break;
+      throw new FigParseError(
+        'TRUNCATED_CHUNK',
+        `Truncated fig-kiwi chunk size header at offset ${pos} (needed 4 bytes, ${bytes.length - pos} remaining)`,
+        pos,
+      );
     }
     const chunkOffset = pos;
     const rawSize = readU32LE(bytes, pos);
     const dataOffset = pos + 4;
     if (dataOffset + rawSize > bytes.length) {
-      consumedByteLength = chunkOffset;
-      break;
+      throw new FigParseError(
+        'TRUNCATED_CHUNK',
+        `Truncated fig-kiwi chunk ${chunks.length} payload at offset ${chunkOffset} (needed ${rawSize} bytes, ${bytes.length - dataOffset} remaining)`,
+        chunkOffset,
+      );
     }
 
     const rawSlice = bytes.subarray(dataOffset, dataOffset + rawSize);
@@ -146,15 +165,85 @@ function findEocdOffset(bytes) {
   throw new FigParseError('INVALID_ZIP_EOCD', 'Could not locate valid ZIP End-of-Central-Directory record');
 }
 
+function parseZip64ExtraField(bytes, extraOffset, extraLen, initial) {
+  let { compressedSize, uncompressedSize, localHeaderOffset } = initial;
+  const needUncomp = uncompressedSize === 0xffffffff;
+  const needComp = compressedSize === 0xffffffff;
+  const needOffset = localHeaderOffset === 0xffffffff;
+  if (!needUncomp && !needComp && !needOffset) {
+    return { compressedSize, uncompressedSize, localHeaderOffset };
+  }
+
+  let p = extraOffset;
+  const end = extraOffset + extraLen;
+  while (p + 4 <= end) {
+    const headerId = readU16LE(bytes, p);
+    const dataSize = readU16LE(bytes, p + 2);
+    p += 4;
+    if (p + dataSize > end) {
+      throw new FigParseError('INVALID_ZIP64_EXTRA', 'Truncated ZIP extra field', p - 4);
+    }
+    if (headerId === ZIP64_EXTRA_ID) {
+      let q = p;
+      const qEnd = p + dataSize;
+      if (needUncomp) {
+        if (q + 8 > qEnd) throw new FigParseError('INVALID_ZIP64_EXTRA', 'ZIP64 extra missing uncompressedSize', p);
+        uncompressedSize = readU64LE(bytes, q);
+        q += 8;
+      }
+      if (needComp) {
+        if (q + 8 > qEnd) throw new FigParseError('INVALID_ZIP64_EXTRA', 'ZIP64 extra missing compressedSize', p);
+        compressedSize = readU64LE(bytes, q);
+        q += 8;
+      }
+      if (needOffset) {
+        if (q + 8 > qEnd) throw new FigParseError('INVALID_ZIP64_EXTRA', 'ZIP64 extra missing localHeaderOffset', p);
+        localHeaderOffset = readU64LE(bytes, q);
+        q += 8;
+      }
+      return { compressedSize, uncompressedSize, localHeaderOffset };
+    }
+    p += dataSize;
+  }
+
+  throw new FigParseError('INVALID_ZIP64_EXTRA', 'ZIP entry uses 0xffffffff sentinel without ZIP64 extra field', extraOffset);
+}
+
+function resolveZip64DirectoryHeader(bytes, eocdOffset, totalEntries, cdSize, cdOffset) {
+  if (totalEntries !== 0xffff && cdSize !== 0xffffffff && cdOffset !== 0xffffffff) {
+    return { totalEntries, cdSize, cdOffset };
+  }
+  const locOffset = eocdOffset - 20;
+  if (locOffset < 0 || readU32LE(bytes, locOffset) !== ZIP64_LOCATOR_SIG) {
+    throw new FigParseError('UNSUPPORTED_ZIP64', 'ZIP64 archives without valid ZIP64 EOCD locator are not supported', eocdOffset);
+  }
+  const zip64EocdOffset = readU64LE(bytes, locOffset + 8);
+  if (zip64EocdOffset + 56 > locOffset || readU32LE(bytes, zip64EocdOffset) !== ZIP64_EOCD_SIG) {
+    throw new FigParseError('UNSUPPORTED_ZIP64', 'Invalid ZIP64 EOCD record', zip64EocdOffset);
+  }
+  const resolvedTotal = totalEntries === 0xffff ? readU64LE(bytes, zip64EocdOffset + 32) : totalEntries;
+  const resolvedCdSize = cdSize === 0xffffffff ? readU64LE(bytes, zip64EocdOffset + 40) : cdSize;
+  const resolvedCdOffset = cdOffset === 0xffffffff ? readU64LE(bytes, zip64EocdOffset + 48) : cdOffset;
+  return {
+    totalEntries: resolvedTotal,
+    cdSize: resolvedCdSize,
+    cdOffset: resolvedCdOffset,
+  };
+}
+
 function parseZipDirectory(bytes) {
   const eocdOffset = findEocdOffset(bytes);
-  const totalEntries = readU16LE(bytes, eocdOffset + 10);
-  const cdSize = readU32LE(bytes, eocdOffset + 12);
-  const cdOffset = readU32LE(bytes, eocdOffset + 16);
+  const rawTotalEntries = readU16LE(bytes, eocdOffset + 10);
+  const rawCdSize = readU32LE(bytes, eocdOffset + 12);
+  const rawCdOffset = readU32LE(bytes, eocdOffset + 16);
 
-  if (totalEntries === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
-    throw new FigParseError('UNSUPPORTED_ZIP64', 'ZIP64 archives are not supported', eocdOffset);
-  }
+  const { totalEntries, cdSize, cdOffset } = resolveZip64DirectoryHeader(
+    bytes,
+    eocdOffset,
+    rawTotalEntries,
+    rawCdSize,
+    rawCdOffset,
+  );
   if (cdOffset + cdSize > eocdOffset) {
     throw new FigParseError(
       'OUT_OF_BOUNDS',
@@ -180,17 +269,30 @@ function parseZipDirectory(bytes) {
     const flags = readU16LE(bytes, pos + 8);
     const compressionMethod = readU16LE(bytes, pos + 10);
     const expectedCrc32 = readU32LE(bytes, pos + 16);
-    const compressedSize = readU32LE(bytes, pos + 20);
-    const uncompressedSize = readU32LE(bytes, pos + 24);
+    const rawCompressedSize = readU32LE(bytes, pos + 20);
+    const rawUncompressedSize = readU32LE(bytes, pos + 24);
     const nameLen = readU16LE(bytes, pos + 28);
     const extraLen = readU16LE(bytes, pos + 30);
     const commentLen = readU16LE(bytes, pos + 32);
-    const localHeaderOffset = readU32LE(bytes, pos + 42);
+    const diskNumberStart = readU16LE(bytes, pos + 34);
+    const rawLocalHeaderOffset = readU32LE(bytes, pos + 42);
 
     const recordEnd = pos + 46 + nameLen + extraLen + commentLen;
     if (recordEnd > cdOffset + cdSize) {
       throw new FigParseError('TRUNCATED_ZIP_CD', `Central Directory entry ${i} exceeds CD bounds`, pos);
     }
+
+    const { compressedSize, uncompressedSize, localHeaderOffset } = parseZip64ExtraField(
+      bytes,
+      pos + 46 + nameLen,
+      extraLen,
+      {
+        compressedSize: rawCompressedSize,
+        uncompressedSize: rawUncompressedSize,
+        localHeaderOffset: rawLocalHeaderOffset,
+        diskNumberStart,
+      },
+    );
 
     let path;
     try {
@@ -349,8 +451,8 @@ function parseFigZipCore(inputBytes, options = {}) {
       sha256: decompressed ? sha256Bytes(decompressed) : null,
       decompression,
     };
-    if (includeEntryBytes && decompressed) {
-      entry.bytes = decompressed;
+    if (includeEntryBytes) {
+      entry.bytes = decompressed ?? bytes.slice(rec.dataOffset, rec.dataOffset + rec.compressedSize);
     }
     entries.push(entry);
 
@@ -391,6 +493,9 @@ export function extractFigZipEntry(inputBytes, entryPath) {
   if (!rec) {
     throw new FigParseError('ENTRY_NOT_FOUND', `ZIP entry not found: "${entryPath}"`);
   }
+  if ((rec.flags & 1) !== 0) {
+    throw new FigParseError('ENCRYPTED_ENTRY', `ZIP entry "${entryPath}" is encrypted and cannot be extracted`, rec.localHeaderOffset);
+  }
   return inflateZipRecord(bytes, rec).decompressed;
 }
 
@@ -422,11 +527,74 @@ function parseFigCore(inputBytes, options = {}) {
 
 
 
+function hasZstdMagic(bytes) {
+  return (
+    bytes.length >= 4 &&
+    bytes[0] === 0x28 &&
+    bytes[1] === 0xb5 &&
+    bytes[2] === 0x2f &&
+    bytes[3] === 0xfd
+  );
+}
+
+function hasZlibHeader(bytes) {
+  if (bytes.length < 2) return false;
+  const cmf = bytes[0];
+  const flg = bytes[1];
+  return (cmf & 0x0f) === 8 && (cmf >> 4) <= 7 && (((cmf << 8) | flg) % 31) === 0;
+}
+
+function decodeFigChunkAuto(rawBytes, label) {
+  if (hasZstdMagic(rawBytes)) {
+    return {
+      encoding: 'zstd',
+      status: 'detected',
+      bytes: inflateFigChunk(rawBytes, 'zstd', label),
+    };
+  }
+  try {
+    return {
+      encoding: 'deflate-raw',
+      status: 'detected',
+      bytes: inflateFigChunk(rawBytes, 'deflate-raw', label),
+    };
+  } catch (deflateErr) {
+    if (hasZlibHeader(rawBytes)) {
+      return {
+        encoding: 'zlib',
+        status: 'detected',
+        bytes: inflateFigChunk(rawBytes, 'zlib', label),
+      };
+    }
+    throw deflateErr;
+  }
+}
+
+function resolveChunkEncodingForIndex(options, idx) {
+  if (Array.isArray(options.chunkEncodings) && typeof options.chunkEncodings[idx] === 'string') {
+    return options.chunkEncodings[idx];
+  }
+  if (typeof options.chunkEncoding === 'string') {
+    return options.chunkEncoding;
+  }
+  return 'auto';
+}
+
+function decodeFigChunk(rawBytes, encodingSpec, label) {
+  if (encodingSpec === 'auto') {
+    return decodeFigChunkAuto(rawBytes, label);
+  }
+  return {
+    encoding: encodingSpec,
+    status: 'explicit',
+    bytes: inflateFigChunk(rawBytes, encodingSpec, label),
+  };
+}
+
 function decodeFigKiwiCore(inputBytes, options = {}) {
   const bytes = ensureBytes(inputBytes, FigParseError, 'bytes');
   const rootType = options.rootType === undefined ? null : options.rootType;
   const includeData = options.includeData !== false;
-  const chunkEncoding = typeof options.chunkEncoding === 'string' ? options.chunkEncoding : 'deflate-raw';
 
   const parsed = parseFigCore(bytes, {
     includeEntryBytes: false,
@@ -449,8 +617,10 @@ function decodeFigKiwiCore(inputBytes, options = {}) {
     throw new FigParseError('MISSING_SCHEMA_CHUNK', 'fig-kiwi stream contains no schema chunk (chunk 0)');
   }
 
-  const schemaBytes = inflateFigChunk(kiwiStream.chunks[0].bytes, chunkEncoding, 'chunk 0');
-  const schemaResult = decodeKiwiSchema(schemaBytes);
+  const chunkDecodings = new Map();
+  const schemaDecoded = decodeFigChunk(kiwiStream.chunks[0].bytes, resolveChunkEncodingForIndex(options, 0), 'chunk 0');
+  chunkDecodings.set(0, { encoding: schemaDecoded.encoding, status: schemaDecoded.status });
+  const schemaResult = decodeKiwiSchema(schemaDecoded.bytes);
   if (!schemaResult.ok) {
     throw new FigParseError('SCHEMA_DECODE_FAILED', schemaResult.error.message, kiwiStream.chunks[0].dataOffset, schemaResult.error);
   }
@@ -459,8 +629,9 @@ function decodeFigKiwiCore(inputBytes, options = {}) {
   let data = null;
 
   if (includeData && kiwiStream.chunks.length >= 2) {
-    const dataBytes = inflateFigChunk(kiwiStream.chunks[1].bytes, chunkEncoding, 'chunk 1');
-    const decoded = decodeKiwiMessage(schema, dataBytes, { rootType });
+    const dataDecoded = decodeFigChunk(kiwiStream.chunks[1].bytes, resolveChunkEncodingForIndex(options, 1), 'chunk 1');
+    chunkDecodings.set(1, { encoding: dataDecoded.encoding, status: dataDecoded.status });
+    const decoded = decodeKiwiMessage(schema, dataDecoded.bytes, { rootType });
     if (!decoded.ok) {
       throw new FigParseError('MESSAGE_DECODE_FAILED', decoded.error.message, kiwiStream.chunks[1].dataOffset, decoded.error);
     }
@@ -470,9 +641,9 @@ function decodeFigKiwiCore(inputBytes, options = {}) {
 
   const chunks = kiwiStream.chunks.map(({ bytes: _omit, ...meta }) => ({
     ...meta,
-    decoding: {
-      encoding: chunkEncoding,
-      status: 'explicit',
+    decoding: chunkDecodings.get(meta.index) ?? {
+      encoding: null,
+      status: meta.index === 1 && !includeData ? 'skipped' : 'raw-carried',
     },
   }));
 
