@@ -18,7 +18,7 @@
   },
   "dependencies": {
     "acorn": "^8.19.0",
-    "rewasm": "github:HeBtcd/rewasm#v0.3.0"
+    "rewasm": "github:HeBtcd/rewasm"
   },
   "scripts": {
     "test": "node --test"
