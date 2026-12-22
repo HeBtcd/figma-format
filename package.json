@@ -1,7 +1,7 @@
 {
   "name": "figma-format",
   "version": "0.3.0",
-  "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "Offline binary codecs for Figma and Electron formats (.fig, Kiwi, ASAR, WASM carving, JS chunks).",
   "engines": {
