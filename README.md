@@ -1,26 +1,26 @@
 # figma-format
 
-Stateless Node.js ESM binary codecs for Figma and Electron artifacts (`.fig`, `.kiwi`, `.asar`, `.wasm`, and JS chunks), including Kiwi schema and message encoders.
+[English](README.md) / [简体中文](README.zh-CN.md)
 
-## Requirements
+Offline Node.js codecs for `.fig` files, Kiwi messages, and Electron bundles.
 
-- Node.js `>=22.15.0`
+* Parses `.fig` ZIP and Kiwi containers from `Buffer`, `Uint8Array`, or `ArrayBuffer` via [`./fig`](src/fig.mjs)
+* Encodes and decodes Kiwi schemas and records in [`./kiwi`](src/kiwi.mjs), throwing `KiwiParseError` on unknown fields
+* Reads ASAR archives, indexes JS chunks (`acorn`), and locates WASM via [`rewasm`](https://github.com/HeBtcd/rewasm)
 
-## Install & Test
+## Getting Started
+
+Requires Node.js 22.15+.
 
 ```sh
-npm ci --ignore-scripts
-npm test
+npm ci --ignore-scripts && npm test
 ```
 
-`npm test` runs `node --test` against the `test/` suite.
+```js
+import { encodeKiwiSchema, encodeKiwiMessage, decodeKiwiMessage } from './src/kiwi.mjs'
+const s = encodeKiwiSchema({ definitions: [{ name: 'Doc', kind: 'MESSAGE', fields: [{ name: 'v', typeId: -6, typeName: 'string', isArray: false, value: 1 }] }] })
+const b = encodeKiwiMessage(s, { v: 'ok' }, { rootType: 'Doc' })
+console.log(decodeKiwiMessage(s, b, { rootType: 'Doc' }).value.data.v)
+```
 
-## Exports
-
-- `.` (`./src/index.mjs`): re-exports all format modules.
-- `./asar` (`./src/asar.mjs`): `AsarParseError`, `parseAsarHeader`, `listAsarEntries`, `readEntry`, `hashTree`, `diffAsar`.
-- `./bundle` (`./src/bundle.mjs`): `BundleParseError`, `sha256Hex`, `buildContentManifest`, `carveWasmStreams`.
-- `./fig` (`./src/fig.mjs`): `FigParseError`, `parseFig`, `parseFigKiwi`, `parseFigZip`, `decodeFigKiwi`, `extractFigZipEntry`.
-- `./jschunk` (`./src/jschunk.mjs`): `JsChunkParseError`, `tokenizeJs`, `parseChunkPushes`, `extractModuleSlice`, `extractModuleById`, `findCallSites`.
-- `./kiwi` (`./src/kiwi.mjs`): `KiwiParseError`, `KIWI_PRIMITIVE_TYPES`, `decodeKiwiSchema`, `decodeKiwiMessage`, `encodeKiwiSchema`, `encodeKiwiMessage`.
-- `./wasm` (`./src/wasm.mjs`): re-exports `rewasm/wasm`.
+Exports: [`package.json`](package.json). Tests: [`codecs`](test/codecs.test.mjs). [MIT](LICENSE).
