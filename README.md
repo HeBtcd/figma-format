@@ -2,15 +2,15 @@
 
 [English](README.md) / [简体中文](README.zh-CN.md)
 
-Offline Node.js codecs for `.fig` files, Kiwi messages, and Electron bundles.
+Offline Node.js binary codecs for `.fig` ZIP/Kiwi containers, Kiwi schemas and messages, Electron ASAR archives, and WASM streams.
 
-* Parses `.fig` ZIP and Kiwi containers from `Buffer`, `Uint8Array`, or `ArrayBuffer` via [`./fig`](src/fig.mjs)
-* Encodes and decodes Kiwi schemas and records in [`./kiwi`](src/kiwi.mjs), throwing `KiwiParseError` on unknown fields
-* Reads ASAR archives, indexes JS chunks (`acorn`), and locates WASM via [`rewasm`](https://github.com/HeBtcd/rewasm)
+* [`./fig`](src/fig.mjs): `.fig` ZIP and Kiwi container parser for `Buffer`, `Uint8Array`, and `ArrayBuffer`
+* [`./kiwi`](src/kiwi.mjs): Kiwi schema/message encoder and decoder; throws `KiwiParseError` on unknown fields
+* ASAR archive reader/differ, `acorn` JS chunk indexer, and WASM stream locator via [`rewasm`](https://github.com/HeBtcd/rewasm)
 
 ## Getting Started
 
-Requires Node.js 22.15+.
+Node.js 22.15+:
 
 ```sh
 npm ci --ignore-scripts && npm test
@@ -23,4 +23,4 @@ const b = encodeKiwiMessage(s, { v: 'ok' }, { rootType: 'Doc' })
 console.log(decodeKiwiMessage(s, b, { rootType: 'Doc' }).value.data.v)
 ```
 
-Exports: [`package.json`](package.json). Tests: [`codecs`](test/codecs.test.mjs). [MIT](LICENSE).
+[`package.json`](package.json) · [`test/codecs.test.mjs`](test/codecs.test.mjs) · [MIT](LICENSE)
